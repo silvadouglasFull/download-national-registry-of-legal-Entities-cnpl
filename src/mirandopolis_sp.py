@@ -1,4 +1,4 @@
-"""Streaming reader and TOM municipality filter for Receita Federal ESTABELE ZIP files."""
+"""Streaming reader and TOM municipality/CNAE filter for Receita Federal ESTABELE ZIP files."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import io
 import sys
 import zipfile
 from pathlib import Path
-from typing import IO, Iterator
+from typing import IO, Callable, Iterator
 
 from progress_bar import download_progress_bar
 
@@ -19,8 +19,15 @@ IDX_NOME_FANTASIA = 4
 IDX_SITUACAO_CADASTRAL = 5
 IDX_CNAE_PRINCIPAL = 11
 IDX_CNAE_SECUNDARIO = 12
+IDX_TIPO_LOGRADOURO = 13
+IDX_LOGRADOURO = 14
+IDX_NUMERO = 15
+IDX_COMPLEMENTO = 16
+IDX_BAIRRO = 17
+IDX_CEP = 18
 IDX_UF = 19
 IDX_MUNICIPIO = 20
+IDX_CORREIO_ELETRONICO = 27
 
 OUTPUT_HEADERS = [
     "cnpj_basico",
@@ -31,8 +38,15 @@ OUTPUT_HEADERS = [
     "situacao_cadastral",
     "cnae_principal",
     "cnae_secundario",
+    "tipo_logradouro",
+    "logradouro",
+    "numero",
+    "complemento",
+    "bairro",
+    "cep",
     "uf",
     "municipio_codigo",
+    "email",
 ]
 
 
@@ -99,37 +113,94 @@ def iter_estabele_rows_from_zip(
                     yield row
 
 
-def _extract_row_fields(row: list[str], uf: str, municipio_codigo: str) -> list[str] | None:
-    """Return formatted output columns if row matches target UF and TOM municipality code."""
-    row_uf = row[IDX_UF].strip().upper() if len(row) > IDX_UF else ""
-    row_mun = row[IDX_MUNICIPIO].strip() if len(row) > IDX_MUNICIPIO else ""
-    if row_uf != uf or row_mun != municipio_codigo:
-        return None
+def _get_col(row: list[str], index: int) -> str:
+    """Safely return a stripped column value or an empty string when out of bounds."""
+    return row[index].strip() if len(row) > index else ""
 
+
+def _build_output_row(row: list[str], row_uf: str, row_mun: str) -> list[str]:
+    """Build a standardized output CSV row including address and email fields."""
     return [
-        row[IDX_CNPJ_BASICO].strip() if len(row) > IDX_CNPJ_BASICO else "",
-        row[IDX_CNPJ_ORDEM].strip() if len(row) > IDX_CNPJ_ORDEM else "",
-        row[IDX_CNPJ_DV].strip() if len(row) > IDX_CNPJ_DV else "",
-        row[IDX_MATRIZ_FILIAL].strip() if len(row) > IDX_MATRIZ_FILIAL else "",
-        row[IDX_NOME_FANTASIA].strip() if len(row) > IDX_NOME_FANTASIA else "",
-        row[IDX_SITUACAO_CADASTRAL].strip() if len(row) > IDX_SITUACAO_CADASTRAL else "",
-        row[IDX_CNAE_PRINCIPAL].strip() if len(row) > IDX_CNAE_PRINCIPAL else "",
-        row[IDX_CNAE_SECUNDARIO].strip() if len(row) > IDX_CNAE_SECUNDARIO else "",
+        _get_col(row, IDX_CNPJ_BASICO),
+        _get_col(row, IDX_CNPJ_ORDEM),
+        _get_col(row, IDX_CNPJ_DV),
+        _get_col(row, IDX_MATRIZ_FILIAL),
+        _get_col(row, IDX_NOME_FANTASIA),
+        _get_col(row, IDX_SITUACAO_CADASTRAL),
+        _get_col(row, IDX_CNAE_PRINCIPAL),
+        _get_col(row, IDX_CNAE_SECUNDARIO),
+        _get_col(row, IDX_TIPO_LOGRADOURO),
+        _get_col(row, IDX_LOGRADOURO),
+        _get_col(row, IDX_NUMERO),
+        _get_col(row, IDX_COMPLEMENTO),
+        _get_col(row, IDX_BAIRRO),
+        _get_col(row, IDX_CEP),
         row_uf,
         row_mun,
+        _get_col(row, IDX_CORREIO_ELETRONICO).lower(),
     ]
 
 
-def filter_by_municipality_and_uf(
-    zip_paths: list[Path],
+def _extract_row_fields(row: list[str], uf: str, municipio_codigo: str) -> list[str] | None:
+    """Return formatted output columns if row matches target UF and TOM municipality code."""
+    row_uf = _get_col(row, IDX_UF).upper()
+    row_mun = _get_col(row, IDX_MUNICIPIO)
+    if row_uf != uf or row_mun != municipio_codigo:
+        return None
+    return _build_output_row(row, row_uf, row_mun)
+
+
+def _normalize_cnae(raw_cnae: str) -> str:
+    """Normalize a CNAE code by trimming whitespace and removing formatting punctuation."""
+    return "".join(ch for ch in raw_cnae.strip() if ch.isalnum())
+
+
+def _matches_cnae(
+    cnae_principal: str,
+    cnae_secundario: str,
+    target_cnae: str,
+    include_secondary: bool,
+) -> bool:
+    """Check whether target CNAE matches primary CNAE (and optionally secondary CNAEs)."""
+    if _normalize_cnae(cnae_principal) == target_cnae:
+        return True
+    if not include_secondary or not cnae_secundario:
+        return False
+    secondary_codes = {
+        _normalize_cnae(code)
+        for code in cnae_secundario.split(",")
+        if _normalize_cnae(code)
+    }
+    return target_cnae in secondary_codes
+
+
+def _extract_row_by_tom_and_cnae(
+    row: list[str],
     municipio_codigo: str,
-    uf: str,
+    target_cnae: str,
+    include_secondary: bool,
+) -> list[str] | None:
+    """Return formatted output columns if row matches TOM code and CNAE."""
+    row_mun = _get_col(row, IDX_MUNICIPIO)
+    if row_mun != municipio_codigo:
+        return None
+
+    cnae_principal = _get_col(row, IDX_CNAE_PRINCIPAL)
+    cnae_secundario = _get_col(row, IDX_CNAE_SECUNDARIO)
+    if not _matches_cnae(cnae_principal, cnae_secundario, target_cnae, include_secondary):
+        return None
+
+    row_uf = _get_col(row, IDX_UF).upper()
+    return _build_output_row(row, row_uf, row_mun)
+
+
+def _write_filtered_rows(
+    zip_paths: list[Path],
     output_csv: Path,
+    matcher: Callable[[list[str]], list[str] | None],
     disable_progress: bool | None = None,
 ) -> int:
-    """Filter establishments across ZIP archives into a filtered CSV file."""
-    normalized_uf = uf.strip().upper()
-    normalized_tom = municipio_codigo.strip()
+    """Stream rows from ZIP archives, apply matcher predicate, and write matching CSV rows."""
     output_csv.parent.mkdir(parents=True, exist_ok=True)
     matched = 0
 
@@ -144,9 +215,56 @@ def filter_by_municipality_and_uf(
                 zip_path,
                 disable_progress=disable_progress,
             ):
-                selected = _extract_row_fields(row, normalized_uf, normalized_tom)
+                selected = matcher(row)
                 if selected is not None:
                     writer.writerow(selected)
                     matched += 1
 
     return matched
+
+
+def filter_by_municipality_and_uf(
+    zip_paths: list[Path],
+    municipio_codigo: str,
+    uf: str,
+    output_csv: Path,
+    disable_progress: bool | None = None,
+) -> int:
+    """Filter establishments across ZIP archives into a filtered CSV file."""
+    normalized_uf = uf.strip().upper()
+    normalized_tom = municipio_codigo.strip()
+    return _write_filtered_rows(
+        zip_paths=zip_paths,
+        output_csv=output_csv,
+        matcher=lambda row: _extract_row_fields(row, normalized_uf, normalized_tom),
+        disable_progress=disable_progress,
+    )
+
+
+def filter_by_cnae_and_municipality(
+    zip_paths: list[Path],
+    cnae: str,
+    municipio_codigo: str,
+    output_csv: Path,
+    include_secondary: bool = True,
+    disable_progress: bool | None = None,
+) -> int:
+    """Filter establishments across ZIP archives by CNAE and TOM municipality code."""
+    normalized_cnae = _normalize_cnae(cnae)
+    if not normalized_cnae:
+        raise ValueError("CNAE code must not be empty.")
+    normalized_tom = municipio_codigo.strip()
+    if not normalized_tom:
+        raise ValueError("TOM municipality code must not be empty.")
+
+    return _write_filtered_rows(
+        zip_paths=zip_paths,
+        output_csv=output_csv,
+        matcher=lambda row: _extract_row_by_tom_and_cnae(
+            row=row,
+            municipio_codigo=normalized_tom,
+            target_cnae=normalized_cnae,
+            include_secondary=include_secondary,
+        ),
+        disable_progress=disable_progress,
+    )

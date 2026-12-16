@@ -1,3 +1,7 @@
+"""Resumable HTTP file downloader with integrity checks and async execution."""
+
+from __future__ import annotations
+
 import asyncio
 import logging
 import sys
@@ -7,7 +11,11 @@ from pathlib import Path
 import requests
 
 from config import DownloadRequest, HttpClientConfig
-from file_storage import IncompleteDownloadError, staged_file_writer, validate_file_size
+from file_storage import (
+    IncompleteDownloadError,
+    staged_file_writer,
+    validate_file_size,
+)
 from progress_bar import download_progress_bar
 
 logger = logging.getLogger(__name__)
@@ -19,12 +27,43 @@ def _resolve_expected_total_size(
     is_resuming: bool,
 ) -> int:
     """Compute total expected file size from HTTP response headers."""
-    content_length = int(response.headers.get("content-length", "0"))
+    raw_content_length = response.headers.get("content-length", "0")
+    try:
+        content_length = max(0, int(raw_content_length))
+    except ValueError:
+        content_length = 0
+
     if response.status_code == 206:
-        return existing_bytes + content_length if content_length > 0 else 0
+        return existing_bytes + content_length if content_length > 0 else existing_bytes
     if is_resuming and response.status_code == 200:
         return content_length
     return content_length
+
+
+def _write_response_stream(
+    response: requests.Response,
+    part_path: Path,
+    target_name: str,
+    mode: str,
+    start_offset: int,
+    expected_total: int,
+    chunk_size: int,
+    disable_bar: bool,
+) -> None:
+    """Stream response chunks into staging file while updating progress."""
+    with (
+        part_path.open(mode) as file_obj,
+        download_progress_bar(
+            description=target_name,
+            total_bytes=expected_total,
+            initial_bytes=start_offset,
+            disable=disable_bar,
+        ) as progress,
+    ):
+        for chunk in response.iter_content(chunk_size=chunk_size):
+            if chunk:
+                written = file_obj.write(chunk)
+                progress.update(written)
 
 
 def download_file_sync(
@@ -32,7 +71,7 @@ def download_file_sync(
     request: DownloadRequest,
     client_config: HttpClientConfig,
 ) -> Path:
-    """Download or resume a remote file in chunks with integrity checks and progress bar."""
+    """Download or resume a remote file in chunks with integrity checks."""
     target_path = Path(request.destination)
     timeout = (client_config.connect_timeout, client_config.read_timeout)
     disable_bar = not sys.stderr.isatty()
@@ -54,8 +93,11 @@ def download_file_sync(
                     stream=True,
                     timeout=timeout,
                 ) as response:
-                    if response.status_code == 416 and is_resuming:
-                        part_path.unlink(missing_ok=True)
+                    if response.status_code == 416:
+                        if target_path.exists() and existing_bytes > 0:
+                            return target_path
+                        if part_path != target_path:
+                            part_path.unlink(missing_ok=True)
                         raise IncompleteDownloadError(
                             "HTTP 416 Range Not Satisfiable; reset partial file"
                         )
@@ -85,24 +127,19 @@ def download_file_sync(
                                 response.status_code,
                             )
 
-                    with (
-                        part_path.open(mode) as file_obj,
-                        download_progress_bar(
-                            description=target_path.name,
-                            total_bytes=expected_total,
-                            initial_bytes=start_offset,
-                            disable=disable_bar,
-                        ) as progress,
-                    ):
-                        for chunk in response.iter_content(
-                            chunk_size=request.chunk_size
-                        ):
-                            if chunk:
-                                written = file_obj.write(chunk)
-                                progress.update(written)
+                    _write_response_stream(
+                        response=response,
+                        part_path=part_path,
+                        target_name=target_path.name,
+                        mode=mode,
+                        start_offset=start_offset,
+                        expected_total=expected_total,
+                        chunk_size=request.chunk_size,
+                        disable_bar=disable_bar,
+                    )
 
-                validate_file_size(target_path, expected_total)
-                return target_path
+            validate_file_size(target_path, expected_total)
+            return target_path
         except KeyboardInterrupt:
             logger.info("Download interrupted by user for %s", target_path.name)
             raise

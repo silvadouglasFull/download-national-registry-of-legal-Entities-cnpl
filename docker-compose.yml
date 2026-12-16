@@ -6,6 +6,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-cnpj_estabelecimentos}
       POSTGRES_USER: ${POSTGRES_USER:-cnpj_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cnpj_pass}
+      POSTGRES_MULTIPLE_DATABASES: ${POSTGRES_DEV_DB:-cnpj_dev}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
@@ -40,6 +41,21 @@ services:
     volumes:
       - ./downloads:/downloads
     working_dir: /downloads
+    restart: "no"
+
+  atlas:
+    image: arigaio/atlas:latest
+    container_name: cnpj-atlas
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ATLAS_DEV_URL: postgres://${POSTGRES_USER:-cnpj_user}:${POSTGRES_PASSWORD:-cnpj_pass}@postgres:5432/${POSTGRES_DEV_DB:-cnpj_dev}?sslmode=disable
+      DATABASE_URL: postgres://${POSTGRES_USER:-cnpj_user}:${POSTGRES_PASSWORD:-cnpj_pass}@postgres:5432/${POSTGRES_DB:-cnpj_estabelecimentos}?sslmode=disable
+    volumes:
+      - ./:/workspace
+      - ./migrations:/workspace/migrations
+    working_dir: /workspace
     restart: "no"
 
 volumes:

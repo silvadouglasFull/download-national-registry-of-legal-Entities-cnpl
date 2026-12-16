@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import csv
 import io
+import sys
 import zipfile
 from pathlib import Path
-from typing import Iterator
+from typing import IO, Iterator
+
+from progress_bar import download_progress_bar
 
 IDX_CNPJ_BASICO = 0
 IDX_CNPJ_ORDEM = 1
@@ -33,19 +36,59 @@ OUTPUT_HEADERS = [
 ]
 
 
-def iter_estabele_rows_from_zip(zip_path: Path) -> Iterator[list[str]]:
+class _ProgressBinaryReader(io.RawIOBase):
+    """Wrap a binary stream and advance a tqdm progress bar by bytes read."""
+
+    def __init__(self, raw_stream: IO[bytes], progress_bar: object) -> None:
+        super().__init__()
+        self._raw_stream = raw_stream
+        self._progress_bar = progress_bar
+
+    def readable(self) -> bool:
+        """Return True because this wrapper only supports reading."""
+        return True
+
+    def readinto(self, buffer: bytearray | memoryview) -> int:
+        """Read bytes into buffer and update progress bar with byte count."""
+        view = memoryview(buffer)
+        data = self._raw_stream.read(len(view))
+        if not data:
+            return 0
+        count = len(data)
+        view[:count] = data
+        update_fn = getattr(self._progress_bar, "update", None)
+        if callable(update_fn):
+            update_fn(count)
+        return count
+
+
+def iter_estabele_rows_from_zip(
+    zip_path: Path,
+    disable_progress: bool | None = None,
+) -> Iterator[list[str]]:
     """Yield CSV rows from an ESTABELE member inside a ZIP archive via streaming."""
+    should_disable = (not sys.stderr.isatty()) if disable_progress is None else disable_progress
+
     with zipfile.ZipFile(zip_path, "r") as zf:
-        member_name = next(
-            (name for name in zf.namelist() if "ESTABELE" in name.upper()),
+        info = next(
+            (item for item in zf.infolist() if "ESTABELE" in item.filename.upper()),
             None,
         )
-        if not member_name:
+        if info is None:
             raise FileNotFoundError(f"No ESTABELE entry found in {zip_path}")
 
-        with zf.open(member_name, "r") as raw_file:
+        with (
+            zf.open(info, "r") as raw_file,
+            download_progress_bar(
+                description=f"{zip_path.name}:{info.filename}",
+                total_bytes=info.file_size,
+                initial_bytes=0,
+                disable=should_disable,
+            ) as progress,
+        ):
+            counted_stream = _ProgressBinaryReader(raw_file, progress)
             text_stream = io.TextIOWrapper(
-                raw_file,
+                counted_stream,
                 encoding="latin-1",
                 errors="replace",
                 newline="",
@@ -82,6 +125,7 @@ def filter_by_municipality_and_uf(
     municipio_codigo: str,
     uf: str,
     output_csv: Path,
+    disable_progress: bool | None = None,
 ) -> int:
     """Filter establishments across ZIP archives into a filtered CSV file."""
     normalized_uf = uf.strip().upper()
@@ -96,7 +140,10 @@ def filter_by_municipality_and_uf(
         for zip_path in zip_paths:
             if not zip_path.is_file():
                 continue
-            for row in iter_estabele_rows_from_zip(zip_path):
+            for row in iter_estabele_rows_from_zip(
+                zip_path,
+                disable_progress=disable_progress,
+            ):
                 selected = _extract_row_fields(row, normalized_uf, normalized_tom)
                 if selected is not None:
                     writer.writerow(selected)

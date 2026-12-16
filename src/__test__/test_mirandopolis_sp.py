@@ -1,4 +1,4 @@
-"""Unit tests for src/mirandopolis_sp.py covering ZIP streaming and TOM/UF filtering."""
+"""Unit tests for src/mirandopolis_sp.py covering ZIP streaming, progress, and TOM/UF filtering."""
 
 from __future__ import annotations
 
@@ -9,7 +9,22 @@ from pathlib import Path
 
 import pytest
 
-from mirandopolis_sp import filter_by_municipality_and_uf, iter_estabele_rows_from_zip
+from mirandopolis_sp import (
+    _ProgressBinaryReader,
+    filter_by_municipality_and_uf,
+    iter_estabele_rows_from_zip,
+)
+
+
+class _DummyProgressBar:
+    """Minimal progress bar double recording byte increments."""
+
+    def __init__(self) -> None:
+        self.updates: list[int] = []
+
+    def update(self, n: int) -> None:
+        """Record byte count advance."""
+        self.updates.append(n)
 
 
 def _build_estabele_row(
@@ -58,13 +73,35 @@ def _write_zip_with_member(
         zf.writestr(member_name, encoded_payload)
 
 
+def test_progress_binary_reader_reads_bytes_and_updates_progress() -> None:
+    """Advance progress bar with exact byte counts read from underlying stream."""
+    payload = b"0123456789abcdef"
+    progress = _DummyProgressBar()
+    reader = _ProgressBinaryReader(io.BytesIO(payload), progress)
+
+    assert reader.readable() is True
+
+    buf = bytearray(6)
+    first_read = reader.readinto(buf)
+    second_read = reader.readinto(buf)
+    third_read = reader.readinto(buf)
+    eof_read = reader.readinto(buf)
+
+    assert first_read == 6
+    assert second_read == 6
+    assert third_read == 4
+    assert eof_read == 0
+    assert sum(progress.updates) == len(payload)
+    assert progress.updates == [6, 6, 4]
+
+
 def test_iter_estabele_rows_from_zip_reads_matching_member(tmp_path: Path) -> None:
-    """Stream rows from the ESTABELE entry inside a ZIP archive."""
+    """Stream rows from the ESTABELE entry inside a ZIP archive with progress disabled."""
     zip_path = tmp_path / "Estabelecimentos0.zip"
     expected_row = _build_estabele_row(cnpj_basico="11223344", nome_fantasia="COMERCIO CENTRAL")
     _write_zip_with_member(zip_path, "K3241.K03200Y0.D61212.ESTABELE", [expected_row])
 
-    rows = list(iter_estabele_rows_from_zip(zip_path))
+    rows = list(iter_estabele_rows_from_zip(zip_path, disable_progress=True))
 
     assert len(rows) == 1
     assert rows[0][0] == "11223344"
@@ -79,7 +116,7 @@ def test_iter_estabele_rows_from_zip_raises_when_member_missing(tmp_path: Path) 
     _write_zip_with_member(zip_path, "OUTRO_ARQUIVO.CSV", [_build_estabele_row()])
 
     with pytest.raises(FileNotFoundError, match="ESTABELE"):
-        list(iter_estabele_rows_from_zip(zip_path))
+        list(iter_estabele_rows_from_zip(zip_path, disable_progress=True))
 
 
 def test_filter_by_municipality_and_uf_writes_matching_rows_across_zips(tmp_path: Path) -> None:
@@ -130,6 +167,7 @@ def test_filter_by_municipality_and_uf_writes_matching_rows_across_zips(tmp_path
         municipio_codigo="6703",
         uf="SP",
         output_csv=output_csv,
+        disable_progress=True,
     )
 
     assert matched == 2
@@ -177,6 +215,7 @@ def test_filter_by_municipality_and_uf_skips_missing_zip_and_handles_short_rows(
         municipio_codigo="6703",
         uf="SP",
         output_csv=output_csv,
+        disable_progress=True,
     )
 
     assert matched == 1
@@ -213,6 +252,7 @@ def test_filter_by_municipality_and_uf_handles_latin1_accents_without_crashing(
         municipio_codigo="6703",
         uf="SP",
         output_csv=output_csv,
+        disable_progress=True,
     )
 
     assert matched == 1

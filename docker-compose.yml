@@ -1,0 +1,11 @@
+services:
+  downloader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: resumable-file-downloader:latest
+    container_name: resumable-file-downloader
+    volumes:
+      - ./downloads:/downloads
+    working_dir: /downloads
+    restart: "no"

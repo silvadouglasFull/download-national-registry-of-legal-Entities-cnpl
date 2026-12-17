@@ -6,9 +6,36 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+DEFAULT_MIN_ESTABLISHMENT_BYTES = 1024 * 1024  # 1 MiB minimum reasonable size
+
 
 class IncompleteDownloadError(IOError):
     """Raised when downloaded byte count is smaller than expected size."""
+
+
+def has_estabelecimentos_downloads(
+    downloads_dir: Path = Path("/downloads"),
+    min_size_bytes: int = DEFAULT_MIN_ESTABLISHMENT_BYTES,
+    require_all: bool = False,
+) -> bool:
+    """Return True if establishment archive files exist with at least a reasonable size.
+
+    Does not inspect archive integrity; only checks that matching files exist,
+    are regular files, and meet ``min_size_bytes``.
+    """
+    if min_size_bytes <= 0 or not downloads_dir.is_dir():
+        return False
+
+    matching_files = [
+        entry
+        for entry in downloads_dir.iterdir()
+        if entry.is_file() and entry.name.lower().startswith("estabelecimento")
+    ]
+    if not matching_files:
+        return False
+
+    checks = (file_path.stat().st_size >= min_size_bytes for file_path in matching_files)
+    return all(checks) if require_all else any(checks)
 
 
 def get_resume_offset(destination: Path, part_path: Path) -> tuple[Path, int]:

@@ -79,3 +79,15 @@ filter-cnae-tom:
 		--cnae "$(CNAE)" \
 		$(if $(filter 1 true yes,$(NO_SECONDARY_CNAE)),--no-secondary-cnae,) \
 		--skip-download
+
+run-api:
+	docker compose up -d downloader-api
+	curl -X POST "http://localhost:8000/downloads/start?uf=SP&tom=6703&count=1&attempts=3" \
+  -H "accept: application/json"
+
+see-status-download-api:
+	curl -X POST "http://localhost:8000/downloads/start?uf=SP&tom=6703&count=1&attempts=3" \
+  -H "accept: application/json"
+
+see-logs-status-download-api:
+	curl -N "http://localhost:8000/downloads/logs/stream"

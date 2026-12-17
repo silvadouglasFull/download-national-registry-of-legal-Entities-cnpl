@@ -6,12 +6,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements.txt .
+COPY ../../requirements.txt .
+
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY src/ ./src/
+COPY ../../src/ ./src/
 
-RUN mkdir -p /downloads && useradd --create-home --shell /bin/bash appuser \
+RUN mkdir -p ../..//downloads && useradd --create-home --shell /bin/bash appuser \
     && chown -R appuser:appuser /app /downloads
 
 USER appuser

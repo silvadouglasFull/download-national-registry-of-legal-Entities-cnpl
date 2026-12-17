@@ -2,10 +2,35 @@ services:
   downloader:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: docker/Dockerfile.cli/DockerFile
     image: resumable-file-downloader:latest
     container_name: resumable-file-downloader
     volumes:
       - ./downloads:/downloads
     working_dir: /downloads
     restart: "no"
+
+  downloader-api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api/DockerFile
+    container_name: downloader-api
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./src:/app
+      - type: bind
+        source: ./downloads
+        target: /downloads
+    environment:
+      PYTHONPATH: /app
+    env_file:
+      - .env
+    command: fastapi dev app/main.py --host 0.0.0.0 --port 8000
+    restart: unless-stopped
+    networks:
+      - downloader-api
+
+networks:
+  downloader-api:
+    driver: bridge

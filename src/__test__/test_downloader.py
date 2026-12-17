@@ -1,4 +1,4 @@
-"""Unit and async tests for src/downloader.py using pytest."""
+"""Unit and async tests for src/downloader.py and file size validation using pytest."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from downloader import (
     download_file_async,
     download_file_sync,
 )
+from file_storage import IncompleteDownloadError, validate_file_size
 
 
 class DummyResponse:
@@ -72,6 +73,33 @@ def _make_request(
 def _make_client_config() -> HttpClientConfig:
     """Create an HttpClientConfig instance with short test timeouts."""
     return HttpClientConfig(connect_timeout=1.0, read_timeout=2.0)
+
+
+def test_validate_file_size_missing_file_raises(tmp_path: Path) -> None:
+    """Raise IncompleteDownloadError when target file does not exist."""
+    missing = tmp_path / "Estabelecimentos0.zip"
+
+    with pytest.raises(IncompleteDownloadError, match="Missing output file"):
+        validate_file_size(missing, expected_total_size=10)
+
+
+def test_validate_file_size_smaller_than_expected_raises(tmp_path: Path) -> None:
+    """Raise IncompleteDownloadError when actual size is below expected total."""
+    file_path = tmp_path / "Estabelecimentos0.zip"
+    file_path.write_bytes(b"ABC")
+
+    with pytest.raises(IncompleteDownloadError, match="Incomplete download: 3/10 bytes"):
+        validate_file_size(file_path, expected_total_size=10)
+
+
+def test_validate_file_size_exact_or_unknown_expected_succeeds(tmp_path: Path) -> None:
+    """Succeed when file matches expected size or expected size is non-positive."""
+    file_path = tmp_path / "Estabelecimentos0.zip"
+    file_path.write_bytes(b"ABCDEFGH")
+
+    validate_file_size(file_path, expected_total_size=8)
+    validate_file_size(file_path, expected_total_size=0)
+    validate_file_size(file_path, expected_total_size=-1)
 
 
 def test_resolve_expected_total_size_partial_content() -> None:
